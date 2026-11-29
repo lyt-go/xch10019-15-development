@@ -6,7 +6,7 @@
         <p class="page-desc">{{ meta.desc }}</p>
       </div>
       <div class="page-actions">
-        <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">
+        <button v-if="!meta.readonly" class="btn primary" data-testid="open-create" type="button" @click="openCreate">
           登记{{ meta.entity }}
         </button>
         <button class="btn" data-testid="export" type="button" @click="exportRows">
@@ -60,6 +60,7 @@
             >
               {{ action }}
             </button>
+            <span v-if="!meta.actions.length" class="muted-text">—</span>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -73,9 +74,9 @@
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
-        <label v-for="field in meta.fields" :key="field" class="create-field">
+        <label v-for="field in createFields" :key="field" class="create-field">
           <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="meta.fields.slice(0, 3).includes(field)" />
+          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="requiredFields.includes(field)" />
         </label>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
@@ -85,6 +86,17 @@
         </div>
       </form>
     </div>
+
+    <p
+      v-if="receipt"
+      class="action-receipt"
+      :class="{ fail: !receipt.ok }"
+      :data-ok="String(receipt.ok)"
+      data-testid="action-receipt"
+      role="status"
+    >
+      回执：{{ receipt.message }}
+    </p>
 
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
@@ -110,8 +122,11 @@ const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
+const receipt = ref<{ ok: boolean; message: string } | null>(null)
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
+const createFields = meta.fields.filter((field) => !(meta.systemFields ?? []).includes(field))
+const requiredFields = meta.requiredFields ?? meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
@@ -145,7 +160,7 @@ async function exportRows() {
 }
 
 function openCreate() {
-  createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
+  createValues.value = Object.fromEntries(createFields.map((field) => [field, '']))
   errorMessage.value = ''
   showCreate.value = true
 }
@@ -167,10 +182,12 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  receipt.value = null
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
-    if (!result.ok) throw new Error(result.message)
-    await reload()
+    // 回执对双方可见：写清已生效的操作、实物归谁保管和后续可执行的动作。
+    receipt.value = { ok: result.ok, message: result.message }
+    if (result.ok) await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
   }

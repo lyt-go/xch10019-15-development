@@ -15,6 +15,14 @@ class BaseModuleService:
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
+    # 系统维护字段：登记时不取用户输入，按默认值写入（如占用归属、领用凭据）。
+    SYSTEM_FIELDS: dict[str, Any] = {}
+    # 动作的前置状态约束：动作名 -> 允许执行的当前状态集合。
+    ACTION_GUARDS: dict[str, tuple[str, ...]] = {}
+
+    def derive(self, row: dict[str, Any]) -> dict[str, Any]:
+        """读取时补充派生字段（如核对状态），默认原样返回。"""
+        return row
 
     def list_entries(
         self,
@@ -25,7 +33,7 @@ class BaseModuleService:
         page: int = 1,
         size: int = 20,
     ) -> tuple[list[dict[str, Any]], int]:
-        rows = list(store.rows(self.MODULE))
+        rows = [self.derive(row) for row in store.rows(self.MODULE)]
         for field, expected in (filters or {}).items():
             if field in self.LIST_FIELDS:
                 rows = [
@@ -42,7 +50,8 @@ class BaseModuleService:
         return rows[start:start + size], total
 
     def get_entry(self, entry_id: int) -> dict[str, Any] | None:
-        return store.find(self.MODULE, entry_id)
+        entry = store.find(self.MODULE, entry_id)
+        return self.derive(entry) if entry is not None else None
 
     def create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
         with store.edit(self.MODULE):
@@ -57,7 +66,13 @@ class BaseModuleService:
             return None, missing
         rows = store.rows(self.MODULE)
         entry = {"id": max((int(row.get("id", 0)) for row in rows), default=0) + 1}
-        entry.update({field: values.get(field) for field in self.LIST_FIELDS})
+        entry.update({
+            field: values.get(field)
+            for field in self.LIST_FIELDS
+            if field not in self.SYSTEM_FIELDS
+        })
+        for field, default in self.SYSTEM_FIELDS.items():
+            entry[field] = default() if callable(default) else default
         entry["status"] = self.STATUS_ORDER[0]
         entry["pending"] = True
         entry["abnormal"] = False
@@ -75,6 +90,12 @@ class BaseModuleService:
         target = self.ACTION_RULES.get(action)
         if target is None:
             return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
+        allowed = self.ACTION_GUARDS.get(action)
+        if allowed is not None and entry.get("status") not in allowed:
+            return None, (
+                f"{self.ENTITY}当前状态为「{entry.get('status')}」，"
+                f"不可执行「{action}」（限{'、'.join(allowed)}）"
+            )
         hold = self.ACTION_HOLD
         if hold and action == hold['action']:
             field = hold['match_field']
